@@ -470,6 +470,78 @@ def test_an_audio_only_preview_is_the_mix(music_project, tmp_path):
     assert not list(out.parent.glob("*.part.*")) and not list(out.parent.glob("*.speech.*"))
 
 
+# ── The speech-proxy cache ────────────────────────────────────────────────────
+#
+# The expensive half of a proxy with music is the speech concat, and cue edits
+# don't change it. These pin down when it is reused and when it isn't.
+
+def _speech_cache(project, tmp_path) -> Path:
+    return tmp_path / project["id"] / "output" / renderer._SPEECH_CACHE
+
+
+def test_the_speech_fingerprint_ignores_cues_and_follows_the_cuts(music_project, tmp_path):
+    speakers = {s["id"]: s for s in music_project["speakers"]}
+    kept = [{"start": 0.0, "end": 12.0, "camera": "A"}]
+    base = renderer._speech_fingerprint(kept, speakers, [], True)
+
+    # A cue is not part of it — it is mixed over the speech, not into it
+    assert renderer._speech_fingerprint(kept, speakers, [], True) == base
+    # Cuts, mutes and the output kind all are
+    assert renderer._speech_fingerprint(
+        [{"start": 0.0, "end": 11.0, "camera": "A"}], speakers, [], True) != base
+    assert renderer._speech_fingerprint(
+        kept, speakers, [{"start": 1.0, "end": 2.0}], True) != base
+    assert renderer._speech_fingerprint(kept, speakers, [], False) != base
+
+
+def test_integrated_loudness_is_read_off_the_speech_pass():
+    summary = "[Parsed_ebur128_1 @ 0x1] Summary:\n\n  Integrated loudness:\n    I:    -19.4 LUFS\n"
+    assert renderer._parse_integrated(summary) == -19.4
+    # Digital silence has no level for a cue to sit under
+    assert renderer._parse_integrated(summary.replace("-19.4", "-inf")) is None
+    assert renderer._parse_integrated(summary.replace("-19.4", "-120.0")) is None
+    assert renderer._parse_integrated("ffmpeg said nothing of the sort") is None
+
+
+@needs_ffmpeg
+def test_a_cue_edit_reuses_the_cached_speech_pass(music_project, tmp_path):
+    """Dragging a level is the common edit; it must not re-encode the episode."""
+    renderer.render_preview(music_project, tmp_path)
+    cache = _speech_cache(music_project, tmp_path)
+    (speech,) = list(cache.glob("*.m4a"))
+    stamp = speech.stat().st_mtime_ns
+
+    music_project["sound_cues"][0]["gain_db"] = -3.0
+    second = renderer.render_preview(music_project, tmp_path)
+
+    assert [p.name for p in cache.glob("*.m4a")] == [speech.name]
+    assert speech.stat().st_mtime_ns == stamp   # the concat was not run again
+    # ...and the new level is in the mix the editor plays
+    out = tmp_path / music_project["id"] / "output" / second["filename"]
+    assert _rms_db(out, 1.0, 3.0) - _rms_db(out, 5.0, 7.0) == pytest.approx(12.0, abs=2.0)
+
+
+@needs_ffmpeg
+def test_a_cut_renders_a_new_speech_pass(music_project, tmp_path):
+    renderer.render_preview(music_project, tmp_path)
+    music_project["word_cuts"] = [{"start": 1.0, "end": 2.0}]
+    renderer.render_preview(music_project, tmp_path)
+
+    cache = _speech_cache(music_project, tmp_path)
+    assert len(list(cache.glob("*.m4a"))) == 2   # the old edit is still a hit for undo
+
+
+@needs_ffmpeg
+def test_the_speech_cache_keeps_only_the_newest_entries(music_project, tmp_path):
+    for end in (12.0, 11.0, 10.0, 9.0):
+        music_project["edl"]["segments"][0]["end"] = end
+        renderer.render_preview(music_project, tmp_path)
+
+    cache = _speech_cache(music_project, tmp_path)
+    assert len(list(cache.glob("*.m4a"))) == renderer._SPEECH_CACHE_KEEP
+    assert len(list(cache.glob("*.json"))) == renderer._SPEECH_CACHE_KEEP
+
+
 @needs_ffmpeg
 def test_a_project_without_cues_renders_exactly_as_before(music_project, tmp_path):
     music_project["sound_cues"] = []
