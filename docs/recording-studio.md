@@ -306,6 +306,7 @@ One **Studio sound** switch per project (and per speaker track) that turns raw m
 - [x] Audio-only projects get an `.m4a` mix proxy once they have cues, so the balance can be heard
 - [x] Tests: import/convert/measure, anchor mapping through cuts (including anchors inside a cut and partly cut beds), duck envelope shape, filter graph, track mute/gain, and renders measured for real ducking depth
 - [x] Proxy previews with music: cache the speech pass so a cue edit only re-runs the mix, measure the speech level with `ebur128` during that pass instead of in one of its own, and encode proxy audio with the fast AAC coder
+- [ ] Preview a cue change without re-encoding the episode: render the cues as stems and schedule them in the browser ([music-preview-stems.md](music-preview-stems.md))
 - [ ] Rename a library track from the panel (the endpoint exists) (#41)
 - [ ] Drag and drop files onto the panel to import (#42)
 - [ ] Several sound tracks (add/rename/delete, solo) and moving a cue between them (#43)
