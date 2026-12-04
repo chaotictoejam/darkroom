@@ -1298,11 +1298,18 @@ def _prune_previews(output_dir: Path, keep: int = _PREVIEW_KEEP) -> None:
 # over and over -- should not pay for the concat again. The speech stage is
 # therefore kept in `output/speech_cache/<fingerprint>.<ext>` and reused until
 # something it actually depends on changes.
+# A proxy is a throwaway listen, so its audio uses FFmpeg's fast AAC coder: the
+# default rate-distortion search costs about 2.5x as much CPU, and on a half-hour
+# episode that is the single biggest line in a preview render. Exports keep the
+# default coder. Mixing music in also turns a mono episode stereo, which doubles
+# the encode again -- the reason a preview with music felt so much slower.
+_PREVIEW_AAC = ["-c:a", "aac", "-aac_coder", "fast"]
+
 _SPEECH_CACHE = "speech_cache"
 _SPEECH_CACHE_KEEP = 2
 # Bump when the speech pass itself changes (encoder settings, filter graph), so
 # proxies cached by an older version are not mixed into new ones.
-_SPEECH_CACHE_VERSION = 1
+_SPEECH_CACHE_VERSION = 2
 
 # `ebur128` prints its summary as indented "I: -23.0 LUFS"; per-frame lines put
 # the same text mid-line, and `framelog=quiet` keeps them out of the way anyway.
@@ -1415,7 +1422,7 @@ def _mix_preview_music(speech_path: Path, out_path: Path,
                "-filter_complex", ";".join(parts)]
         if not audio_only:
             cmd += ["-map", "0:v", "-c:v", "copy"]
-        cmd += ["-map", "[outa]", "-c:a", "aac", "-b:a", "128k",
+        cmd += ["-map", "[outa]", *_PREVIEW_AAC, "-b:a", "128k",
                 "-movflags", "+faststart", str(out_path)]
         _run_ffmpeg(cmd)
 
@@ -1477,7 +1484,7 @@ def render_preview(project: dict, projects_dir) -> dict:
     word_mutes = project.get("word_mutes") or []
     if audio_only:
         input_args, filter_complex = _build_audio_concat(kept, speakers_dict, word_mutes)
-        codec_args = ["-map", "[outa]", "-c:a", "aac", "-b:a", "128k"]
+        codec_args = ["-map", "[outa]", *_PREVIEW_AAC, "-b:a", "128k"]
     else:
         input_args, filter_complex, _ = _build_concat_filter(kept, speakers_dict, vertical=False,
                                                              word_mutes=word_mutes)
@@ -1487,7 +1494,7 @@ def render_preview(project: dict, projects_dir) -> dict:
         filter_complex += ";[outv_raw]scale=960:-2[outv]"
         codec_args = ["-map", "[outv]", "-map", "[outa]",
                       "-c:v", "libx264", "-preset", "ultrafast", "-crf", "42",
-                      "-c:a", "aac", "-b:a", "96k"]
+                      *_PREVIEW_AAC, "-b:a", "96k"]
 
     suffix = ".m4a" if audio_only else ".mp4"
     final = output_dir / f"{_PREVIEW_PREFIX}{time.time_ns() // 1_000_000}{suffix}"
