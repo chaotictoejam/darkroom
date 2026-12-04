@@ -2,8 +2,10 @@
 renderer.py — FFmpeg rendering logic
 """
 
+import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -571,7 +573,9 @@ def _build_splitscreen_filter(clips: list[dict], speakers_dict: dict):
     return input_args, ";".join(filter_parts)
 
 
-def _run_ffmpeg(cmd: list[str]) -> None:
+def _run_ffmpeg(cmd: list[str]) -> str:
+    """Run FFmpeg, raising on failure. Returns its stderr, which is where the
+    measuring filters (`ebur128`, `loudnorm`) print what they found."""
     import sys
     cmd_str = "\n=== FFmpeg CMD ===\n" + " ".join(cmd) + "\n=================\n"
     sys.stderr.write(cmd_str)
@@ -582,6 +586,7 @@ def _run_ffmpeg(cmd: list[str]) -> None:
         sys.stderr.write(err_str)
         sys.stderr.flush()
         raise subprocess.CalledProcessError(result.returncode, cmd, result.stderr)
+    return result.stderr
 
 
 _VIDEO_CODEC = ["-c:v", "libx264", "-preset", "medium", "-crf", "23", "-bf", "0"]
@@ -1285,40 +1290,126 @@ def _prune_previews(output_dir: Path, keep: int = _PREVIEW_KEEP) -> None:
             pass
 
 
-def _measure_integrated(audio_path: str, limit_seconds: int = 600) -> float | None:
-    """
-    Integrated loudness of a file in LUFS, or None if it is silent or unreadable.
+# ── Speech-proxy cache ────────────────────────────────────────────────────────
+#
+# A proxy with music is rendered in two stages: the speech concat, then the mix
+# of the cues over it. Only the first depends on the cuts and only the second on
+# the cues, so nudging a bed or dragging its level -- the thing the editor does
+# over and over -- should not pay for the concat again. The speech stage is
+# therefore kept in `output/speech_cache/<fingerprint>.<ext>` and reused until
+# something it actually depends on changes.
+# A proxy is a throwaway listen, so its audio uses FFmpeg's fast AAC coder: the
+# default rate-distortion search costs about 2.5x as much CPU, and on a half-hour
+# episode that is the single biggest line in a preview render. Exports keep the
+# default coder. Mixing music in also turns a mono episode stereo, which doubles
+# the encode again -- the reason a preview with music felt so much slower.
+_PREVIEW_AAC = ["-c:a", "aac", "-aac_coder", "fast"]
 
-    Only the first `limit_seconds` are measured: this runs on every proxy render
-    just to place music relative to the voice, and ten minutes already settles
-    the number to a fraction of a dB.
+_SPEECH_CACHE = "speech_cache"
+_SPEECH_CACHE_KEEP = 2
+# Bump when the speech pass itself changes (encoder settings, filter graph), so
+# proxies cached by an older version are not mixed into new ones.
+_SPEECH_CACHE_VERSION = 2
+
+# `ebur128` prints its summary as indented "I: -23.0 LUFS"; per-frame lines put
+# the same text mid-line, and `framelog=quiet` keeps them out of the way anyway.
+_EBUR128_I = re.compile(r"^\s*I:\s*(-?[\d.]+|-inf)\s*LUFS", re.MULTILINE)
+# Measured on the speech pass, inserted just before the encoder.
+_EBUR128 = "ebur128=peak=none:framelog=quiet"
+
+
+def _parse_integrated(stderr: str) -> float | None:
     """
-    result = subprocess.run(
-        ["ffmpeg", "-hide_banner", "-nostats", "-t", str(limit_seconds), "-i", audio_path,
-         "-af", "loudnorm=print_format=json", "-f", "null", "-"],
-        capture_output=True, text=True,
-    )
-    if result.returncode != 0 or "{" not in result.stderr:
+    The integrated loudness `ebur128` reported, in LUFS, or None when the audio
+    is silent (or FFmpeg printed no summary).
+    """
+    found = _EBUR128_I.findall(stderr)
+    if not found or found[-1] == "-inf":
         return None
-    try:
-        stats, _ = json.JSONDecoder().raw_decode(result.stderr, result.stderr.rindex("{"))
-        loudness = float(stats["input_i"])
-    except (ValueError, KeyError):
-        return None
+    loudness = float(found[-1])
     return None if loudness <= -70 else loudness
 
 
+def _speech_fingerprint(kept: list[dict], speakers_dict: dict,
+                        word_mutes: list[dict], audio_only: bool) -> str:
+    """
+    Everything the speech stage of a proxy depends on, as a short hash: the
+    pieces being concatenated, the mutes inside them, and the source files
+    (re-transcribing a range can rewrite one under us).
+
+    Cues are deliberately absent — that is the whole point of the cache.
+    """
+    sources = []
+    for speaker_id, speaker in sorted(speakers_dict.items()):
+        path = Path(speaker.get("file_path", ""))
+        stat = path.stat() if path.exists() else None
+        sources.append([speaker_id, str(path),
+                        stat.st_size if stat else 0,
+                        int(stat.st_mtime_ns) if stat else 0])
+    payload = json.dumps([
+        _SPEECH_CACHE_VERSION,
+        audio_only,
+        [[round(s["start"], 4), round(s["end"], 4), s.get("camera")] for s in kept],
+        [[round(m["start"], 4), round(m["end"], 4)] for m in word_mutes or []],
+        sources,
+    ], sort_keys=True)
+    return hashlib.sha1(payload.encode()).hexdigest()[:16]
+
+
+def _cached_speech(cache_dir: Path, fingerprint: str,
+                   suffix: str) -> tuple[Path, float | None] | None:
+    """The cached speech proxy for `fingerprint` and its measured level, if both
+    are on disk. A hit is touched so pruning drops the least recently used."""
+    media = cache_dir / f"{fingerprint}{suffix}"
+    meta = cache_dir / f"{fingerprint}.json"
+    if not (media.exists() and meta.exists()):
+        return None
+    try:
+        lufs = json.loads(meta.read_text())["lufs"]
+    except (OSError, ValueError, KeyError):
+        return None
+    try:
+        os.utime(meta)
+    except OSError:
+        pass
+    return media, (None if lufs is None else float(lufs))
+
+
+def _store_speech(cache_dir: Path, fingerprint: str, suffix: str,
+                  rendered: Path, lufs: float | None) -> Path:
+    """Move a freshly rendered speech proxy into the cache, level and all."""
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    media = cache_dir / f"{fingerprint}{suffix}"
+    os.replace(rendered, media)
+    (cache_dir / f"{fingerprint}.json").write_text(json.dumps({"lufs": lufs}))
+    _prune_speech_cache(cache_dir)
+    return media
+
+
+def _prune_speech_cache(cache_dir: Path, keep: int = _SPEECH_CACHE_KEEP) -> None:
+    """Keep the `keep` most recently used entries; a proxy is tens of MB."""
+    metas = sorted(cache_dir.glob("*.json"), key=lambda p: p.stat().st_mtime)
+    for meta in (metas[:-keep] if keep else metas):
+        for path in cache_dir.glob(f"{meta.stem}.*"):
+            try:
+                path.unlink()
+            except OSError:
+                pass
+
+
 def _mix_preview_music(speech_path: Path, out_path: Path,
-                       plan: "music_service.MusicPlan", audio_only: bool) -> None:
+                       plan: "music_service.MusicPlan", audio_only: bool,
+                       speech_lufs: float | None) -> None:
     """
     Add the music cues to a finished speech-only proxy, copying its video.
 
     The proxy skips loudness normalisation, so the speech sits wherever the
-    recording does; its level is measured here instead, and cue gains are taken
-    relative to it. That keeps the balance the editor plays the same as the
-    balance the export will have, where the speech is normalised to a target.
+    recording does; `speech_lufs` is where the speech pass measured it, and cue
+    gains are taken relative to that. That keeps the balance the editor plays the
+    same as the balance the export will have, where the speech is normalised to a
+    target. A silent track has no level to be relative to, so cues are placed
+    against the target instead.
     """
-    speech_lufs = _measure_integrated(str(speech_path))
     if speech_lufs is None:
         speech_lufs = _TARGET_LUFS
     limit = 10 ** (_PEAK_CEILING_DB / 20)
@@ -1331,7 +1422,7 @@ def _mix_preview_music(speech_path: Path, out_path: Path,
                "-filter_complex", ";".join(parts)]
         if not audio_only:
             cmd += ["-map", "0:v", "-c:v", "copy"]
-        cmd += ["-map", "[outa]", "-c:a", "aac", "-b:a", "128k",
+        cmd += ["-map", "[outa]", *_PREVIEW_AAC, "-b:a", "128k",
                 "-movflags", "+faststart", str(out_path)]
         _run_ffmpeg(cmd)
 
@@ -1351,6 +1442,10 @@ def render_preview(project: dict, projects_dir) -> dict:
     The file is named `preview_<ms>.mp4` and written via a temp file, so the
     preview the editor is playing is never rewritten underneath it (which stalls
     playback); older previews are pruned once the new one is in place.
+
+    With music it is two passes — the speech concat, then the mix — and the
+    first is cached (see `_speech_fingerprint`), so an edit that only touches a
+    cue skips straight to the mix instead of re-encoding the whole episode.
 
     Returns a render result dict with status/url/filename.
     Raises on FFmpeg failure.
@@ -1389,7 +1484,7 @@ def render_preview(project: dict, projects_dir) -> dict:
     word_mutes = project.get("word_mutes") or []
     if audio_only:
         input_args, filter_complex = _build_audio_concat(kept, speakers_dict, word_mutes)
-        codec_args = ["-map", "[outa]", "-c:a", "aac", "-b:a", "128k"]
+        codec_args = ["-map", "[outa]", *_PREVIEW_AAC, "-b:a", "128k"]
     else:
         input_args, filter_complex, _ = _build_concat_filter(kept, speakers_dict, vertical=False,
                                                              word_mutes=word_mutes)
@@ -1399,25 +1494,49 @@ def render_preview(project: dict, projects_dir) -> dict:
         filter_complex += ";[outv_raw]scale=960:-2[outv]"
         codec_args = ["-map", "[outv]", "-map", "[outa]",
                       "-c:v", "libx264", "-preset", "ultrafast", "-crf", "42",
-                      "-c:a", "aac", "-b:a", "96k"]
+                      *_PREVIEW_AAC, "-b:a", "96k"]
 
     suffix = ".m4a" if audio_only else ".mp4"
     final = output_dir / f"{_PREVIEW_PREFIX}{time.time_ns() // 1_000_000}{suffix}"
     tmp = output_dir / f"{final.stem}.part{suffix}"
-    # With music the concat lands in its own file first, so its level can be
-    # measured before the cues are placed against it.
-    speech = output_dir / f"{final.stem}.speech{suffix}" if plan else tmp
 
-    cmd = ["ffmpeg", "-y", *input_args, "-filter_complex", filter_complex,
-           *codec_args, "-movflags", "+faststart", str(speech)]
+    def render_speech(dest: Path, measure: bool) -> float | None:
+        """
+        Concat the kept pieces into `dest`. With `measure`, the speech level is
+        read off this pass through `ebur128` rather than by decoding the result
+        again afterwards, which costs about as much as the pass itself.
+        """
+        chain, out_label = filter_complex, "[outa]"
+        if measure:
+            out_label = "[outa_measured]"
+            chain = f"{chain};[outa]{_EBUR128}{out_label}"
+        mapped = [out_label if arg == "[outa]" else arg for arg in codec_args]
+        stderr = _run_ffmpeg(["ffmpeg", "-y", *input_args, "-filter_complex", chain,
+                              *mapped, "-movflags", "+faststart", str(dest)])
+        return _parse_integrated(stderr) if measure else None
+
     try:
-        _run_ffmpeg(cmd)
         if plan:
-            _mix_preview_music(speech, tmp, plan, audio_only)
+            # With music the concat lands in the cache first, so a later edit
+            # that only moves a cue mixes straight over it.
+            cache_dir = output_dir / _SPEECH_CACHE
+            fingerprint = _speech_fingerprint(kept, speakers_dict, word_mutes, audio_only)
+            cached = _cached_speech(cache_dir, fingerprint, suffix)
+            if cached is None:
+                staged = output_dir / f"{final.stem}.speech{suffix}"
+                try:
+                    lufs = render_speech(staged, measure=True)
+                    speech = _store_speech(cache_dir, fingerprint, suffix, staged, lufs)
+                finally:
+                    staged.unlink(missing_ok=True)
+            else:
+                speech, lufs = cached
+            _mix_preview_music(speech, tmp, plan, audio_only, lufs)
+        else:
+            render_speech(tmp, measure=False)
         os.replace(tmp, final)  # atomic: the URL only ever serves a complete file
     finally:
         tmp.unlink(missing_ok=True)
-        speech.unlink(missing_ok=True)
     _prune_previews(output_dir)
 
     return {

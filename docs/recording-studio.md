@@ -305,6 +305,8 @@ One **Studio sound** switch per project (and per speaker track) that turns raw m
 - [x] Editor: an **Ends** choice on a bed (end of episode / track runs out / at the playhead), and a non-looping bed drawn on the lane where it really stops
 - [x] Audio-only projects get an `.m4a` mix proxy once they have cues, so the balance can be heard
 - [x] Tests: import/convert/measure, anchor mapping through cuts (including anchors inside a cut and partly cut beds), duck envelope shape, filter graph, track mute/gain, and renders measured for real ducking depth
+- [x] Proxy previews with music: cache the speech pass so a cue edit only re-runs the mix, measure the speech level with `ebur128` during that pass instead of in one of its own, and encode proxy audio with the fast AAC coder
+- [ ] Preview a cue change without re-encoding the episode: render the cues as stems and schedule them in the browser ([music-preview-stems.md](music-preview-stems.md))
 - [ ] Rename a library track from the panel (the endpoint exists) (#41)
 - [ ] Drag and drop files onto the panel to import (#42)
 - [ ] Several sound tracks (add/rename/delete, solo) and moving a cue between them (#43)
@@ -354,6 +356,10 @@ One **Studio sound** switch per project (and per speaker track) that turns raw m
 | Can a cue make the episode longer? | **No.** Cues are clamped to the end of the speech, so audio never outlasts the video. An intro that plays alone first would have to shift edited time for transcripts, chapters and the proxy, and is a follow-up |
 | Where does a bed stop? | **One of three**, chosen in the panel: the end of the episode (repeating), when the file runs out, or an end the user sets. All three are the existing `until` + `loop` fields read back as a mode, so there is no fourth field to keep in step. Choosing an explicit end turns looping on, or the mix would stop at the end of the file and ignore the end just chosen |
 | How do audio-only projects hear music? | They get an **`.m4a` mix proxy**, but only once they have cues; without music they keep playing the source files directly, which is instant |
+| Why is a proxy with music two FFmpeg passes? | Cue levels are relative to the voice, so the speech has to exist and be measured before the cues are placed against it. The split is also what makes cue editing quick: the first pass depends only on the cuts and the second only on the cues |
+| How does a cue edit avoid re-encoding the episode? | The speech pass is **cached** in `output/speech_cache/<fingerprint>.<ext>`, fingerprinted on the kept pieces, the word mutes, the output kind and the source files — deliberately not on the cues. Moving a bed or dragging its level re-runs the mix alone (about 4× faster on a 10-minute episode); the two newest entries are kept, so undoing a cut is a hit too |
+| Why is a proxy's audio encoded with `-aac_coder fast`? | On a half-hour episode the AAC encode was the biggest line in a preview render, and mixing music turns a mono episode **stereo**, which doubles it again — that was most of why adding music felt so much slower. The fast coder is ~2.5× quicker and inaudible at proxy bitrates. Exports keep FFmpeg's default coder |
+| How is the speech level measured? | With `ebur128` **inside the speech pass** (`framelog=quiet`, read from FFmpeg's stderr), not by decoding the finished proxy again afterwards. The separate `loudnorm` pass it replaces cost about as much as the pass itself, and only sampled the first ten minutes |
 | Studio sound on by default? | **Off.** The studio offers to turn it on once, after the first take |
 | Transcribe from enhanced audio? | **No, original** for now. Revisit after comparing transcript accuracy on noisy samples |
 | Studio sound live while recording? | **No.** Processing runs only after recording; the monitor and takes stay raw |

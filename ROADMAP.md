@@ -161,6 +161,7 @@ Full plan and TODO list: **[docs/timeline-editing.md](docs/timeline-editing.md)*
 
 Not scheduled yet. Add to this list freely.
 
+- **Music preview stems:** a cue edit re-encodes the whole episode to hear a change that touches a few percent of it (~12 s on a half-hour podcast, and the player reloads each time). Render the cues as short stems and schedule them in the browser over the speech proxy, so changing a level costs about a second and playback never stops. Full plan: **[docs/music-preview-stems.md](docs/music-preview-stems.md)**.
 - **Pause and resume** within a take, keeping tracks aligned (takes in the recording studio may cover most of this).
 - **Input gain and monitoring:** per-track gain, clip warnings, and optional headphone monitoring.
 - **Auto-update** for the desktop app.
