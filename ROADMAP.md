@@ -139,13 +139,13 @@ Full plan, analysis and TODO list: **[docs/fast-transcription.md](docs/fast-tran
 
 Full plan, options comparison and TODO list: **[docs/remote-guests.md](docs/remote-guests.md)**
 
-### 10. Audiograms
+### 10. Episode artwork, audiograms and social exports
 
-**Why:** audio-only podcasts need a video for YouTube and social. Today that means a hand-written FFmpeg script with colours and positions hardcoded.
+**Why:** an audio-only show still needs a video for YouTube, vertical clips for social, a thumbnail, and a bundle with all of it in. Today that is a folder of hand-run scripts per episode, with colours, positions and the episode's own text in the code.
 
-**Involves:** an audiogram export with a visual layout editor: background or cover art, animated audio bars, text with per-episode variables, captions and a progress bar, each draggable and styleable. Reusable templates with layouts for 16:9, 1:1 and 9:16; full episode or clips; rendered locally from the edited mix with FFmpeg.
+**Involves:** an audiogram export (cover art or artwork that changes through the episode, animated audio bars, text with per-episode variables, captions, a progress bar), still artwork for thumbnails and cards, and vertical audio shorts with karaoke captions — all from **one layout engine** with reusable per-show templates at 16:9, 1:1 and 9:16. Uploading a finished image always works and needs no template. Rendered locally from the edited mix with FFmpeg, and carried into the DarkRelay bundle.
 
-Full plan, layout model and TODO list: **[docs/audiograms.md](docs/audiograms.md)**
+Umbrella plan, layout model, script-reuse audit and TODO list: **[docs/episode-artwork.md](docs/episode-artwork.md)**; the audiogram render itself: **[docs/audiograms.md](docs/audiograms.md)**
 
 ### 11. Timeline editing, Phases 2–4
 
