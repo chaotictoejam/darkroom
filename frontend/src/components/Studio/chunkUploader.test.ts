@@ -89,6 +89,24 @@ describe('ChunkUploader', () => {
     expect(states).toEqual([true, false])
   })
 
+  it('clears the retry state when a refusal follows a transient failure', async () => {
+    vi.useFakeTimers()
+    fetchChunk.mockRejectedValueOnce(new TypeError('offline'))
+    fetchChunk.mockResolvedValueOnce(new Response('{"detail":"take closed"}', { status: 409 }))
+    const onStateChange = vi.fn()
+    const uploader = new ChunkUploader(url, onStateChange)
+    uploader.push(new Blob(['orphan']))
+    const waiting = uploader.drain()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(uploader.retrying).toBe(true)
+
+    await vi.advanceTimersByTimeAsync(500)
+    await waiting
+    expect(uploader.failed).toBe('take closed')
+    expect(uploader.retrying).toBe(false)
+    expect(onStateChange).toHaveBeenCalledTimes(2)
+  })
+
   it.each([
     ['{"detail":"take closed"}', 'take closed'],
     ['not JSON', 'HTTP 409'],
