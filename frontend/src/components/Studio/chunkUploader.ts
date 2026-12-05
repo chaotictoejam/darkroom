@@ -63,6 +63,9 @@ export class ChunkUploader {
           const body = await res.json().catch(() => ({}))
           this.failed = body.detail ?? `HTTP ${res.status}`
           this.queue = []
+          // A refusal ends the stream, so stop reporting a retry in progress;
+          // one notification carries both changes.
+          this.retrying = false
           this.onStateChange()
           break
         }

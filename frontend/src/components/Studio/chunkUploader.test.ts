@@ -61,6 +61,23 @@ describe('ChunkUploader', () => {
     expect(uploader.pendingBytes).toBe(0)
   })
 
+  it('keeps chunks in order when they queue up behind one in flight', async () => {
+    const first = deferredResponse()
+    fetchChunk.mockReturnValueOnce(first.promise).mockResolvedValue(ok())
+    const uploader = new ChunkUploader(url, vi.fn())
+    uploader.push(new Blob(['abc']))
+    uploader.push(new Blob(['de']))
+    uploader.push(new Blob(['fghi']))
+    const waiting = uploader.drain()
+
+    first.resolve(ok())
+    await waiting
+    expect(fetchChunk.mock.calls.map(([request]) => request)).toEqual([
+      `${url}?offset=0`, `${url}?offset=3`, `${url}?offset=5`,
+    ])
+    expect(uploader.pendingBytes).toBe(0)
+  })
+
   it('retries transient network and HTTP errors at the same offset with capped backoff', async () => {
     vi.useFakeTimers()
     fetchChunk.mockResolvedValueOnce(new Response(null, { status: 503 }))
@@ -87,6 +104,49 @@ describe('ChunkUploader', () => {
     expect(uploader.pendingBytes).toBe(0)
     expect(uploader.failed).toBeNull()
     expect(states).toEqual([true, false])
+  })
+
+  it('starts the backoff over for the next chunk after one succeeds', async () => {
+    vi.useFakeTimers()
+    for (let i = 0; i < 4; i += 1) fetchChunk.mockRejectedValueOnce(new TypeError('offline'))
+    fetchChunk.mockResolvedValueOnce(ok())
+    fetchChunk.mockRejectedValueOnce(new TypeError('offline'))
+    fetchChunk.mockResolvedValueOnce(ok())
+    const uploader = new ChunkUploader(url, vi.fn())
+    uploader.push(new Blob(['one']))
+    uploader.push(new Blob(['two']))
+    const waiting = uploader.drain()
+
+    // The first chunk retries up to the 5s cap before it lands, and the second
+    // is refused once; its retry must wait 500ms again, not the capped delay.
+    for (const delay of [500, 1000, 2000, 4000]) await vi.advanceTimersByTimeAsync(delay)
+    expect(fetchChunk).toHaveBeenCalledTimes(6)
+    await vi.advanceTimersByTimeAsync(499)
+    expect(fetchChunk).toHaveBeenCalledTimes(6)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(fetchChunk).toHaveBeenCalledTimes(7)
+
+    await waiting
+    expect(uploader.failed).toBeNull()
+    expect(uploader.pendingBytes).toBe(0)
+  })
+
+  it('clears the retry state when a refusal follows a transient failure', async () => {
+    vi.useFakeTimers()
+    fetchChunk.mockRejectedValueOnce(new TypeError('offline'))
+    fetchChunk.mockResolvedValueOnce(new Response('{"detail":"take closed"}', { status: 409 }))
+    const onStateChange = vi.fn()
+    const uploader = new ChunkUploader(url, onStateChange)
+    uploader.push(new Blob(['orphan']))
+    const waiting = uploader.drain()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(uploader.retrying).toBe(true)
+
+    await vi.advanceTimersByTimeAsync(500)
+    await waiting
+    expect(uploader.failed).toBe('take closed')
+    expect(uploader.retrying).toBe(false)
+    expect(onStateChange).toHaveBeenCalledTimes(2)
   })
 
   it.each([
