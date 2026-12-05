@@ -2,6 +2,14 @@
 
 Status: **planned**, not started. Tracked in [ROADMAP.md](../ROADMAP.md).
 
+Part of [episode-artwork.md](episode-artwork.md), which holds the shared layout
+engine, the still artwork, the shorts and the script-reuse audit. This doc is the
+audiogram render itself. Where the two disagree, the umbrella plan is newer:
+notably, **uploading a finished image is the default path** and the layout editor
+is the step up, the canvas preview is a **server-rendered PNG** rather than a
+browser re-draw, card decks render in **two passes**, and the Chaotic Commits look
+ships as template data rather than as a built-in.
+
 Turn a podcast episode (or a clip of it) into a video for YouTube and social: cover art or a background, animated audio bars, text, and optionally captions, laid out visually in Darkroom instead of by editing FFmpeg arguments. It grows out of the Chaotic Commits `scripts/audiogram.sh`, which proves the rendering approach but hardcodes colour, size and position.
 
 ---
@@ -189,10 +197,13 @@ Clips use the same `{start, end}` windows on the source timeline as Shorts, so a
 | Question | Decision |
 |---|---|
 | Own plan or a phase of the recording studio? | **Own plan.** Audiograms apply to uploaded and recorded podcasts alike and belong to export, not recording |
+| Still cover or card deck first? | **Still cover.** It is what `audiogram.sh` does every week; the deck needs the two-pass pipeline and the deck editor ([episode-artwork.md](episode-artwork.md) Phase 3) |
+| Is a layout required to get an audiogram? | **No.** An uploaded image, or a solid colour, plus bars is a complete audiogram |
 
 ## Open questions
 
-- **Phase 1 scope:** are captions needed in the first version, or are bars + text + cover enough to replace the script?
+- **Phase 1 scope:** are captions needed in the first version, or are bars + text + cover enough to replace the script? (The umbrella plan assumes bars + text + cover, with captions arriving with the shorts.)
 - **Template storage location** in the browser (non-desktop) build: alongside `projects/`, or inside each project only?
+- **Changing artwork:** the one-pass still pipeline here cannot do a deck. Does the audiogram job pick its pipeline from the layout, or are "still audiogram" and "deck audiogram" two render targets?
 - **Built-in templates:** ship a few starter looks, or only a blank template plus whatever the user makes?
 - **Speaker-aware visuals:** per-speaker bars or highlighting the active speaker's photo, using each mic track separately instead of the mix?

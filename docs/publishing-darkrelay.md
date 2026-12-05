@@ -94,6 +94,9 @@ The backend checks DarkRelay's rules before exporting (slug format, required tit
 ### Phase 3: Richer episodes
 
 - [ ] Audiogram as `video.mp4` for audio-only shows, once [audiograms](audiograms.md) land
+- [ ] `thumbnail.png` in the bundle. DarkRelay already reads `thumbnail.*` and falls back to the cover (`packages/core/src/bundle.ts`); Darkroom only ever writes `cover.*`, so a 16:9 YouTube thumbnail has to be copied in by hand. From the [artwork](episode-artwork.md) template or an upload
+- [ ] Prepend a show open to `video.mp4` and shift the YouTube transcript and chapters by its length. The bundle's own transcript and `chapters.json` keep audio times; only the video variant moves
+- [ ] Better cues: `_cues` breaks at 84 characters or 6 s with no line balancing. Adopt the rules from `chaotic-commits-podcast/scripts/vtt_cues.py` (42-character lines, two balanced lines, hold short cues, no break before 26 characters, 0.7 s pause). Noted in [episode-artwork.md](episode-artwork.md) Phase 5
 - [ ] `persons` (podcast:person) from speakers, with host/guest roles
 - [ ] Chapter markers on the editor timeline
 
